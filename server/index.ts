@@ -100,6 +100,16 @@ io.on("connection", (socket) => {
     if (submitted.ok) broadcastGame(payload.gameId);
   });
 
+  socket.on("game:cards:reroll", (payload: unknown, reply: unknown) => {
+    if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string") {
+      acknowledge(reply, { ok: false, error: "Demande de relance invalide." });
+      return;
+    }
+    const rerolled = games.rerollCards(payload.gameId, payload.token);
+    acknowledge(reply, rerolled.ok ? { ok: true, game: rerolled.value } : rerolled);
+    if (rerolled.ok) broadcastGame(payload.gameId);
+  });
+
   socket.on("game:card-action", (payload: unknown, reply: unknown) => {
     if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string" ||
         typeof payload.cardId !== "string" || typeof payload.square !== "string" ||

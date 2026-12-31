@@ -4,7 +4,6 @@ import type { EngineMoveResult, GameEngine, GameEngineFactory } from "./game-eng
 import { CLASSIC_BACK_RANK, fenForBackRanks, isValidBackRank, randomBackRank, type BackRank } from "../shared/chess-setup.js";
 import {
   CHAOS_BUDGET,
-  CHAOS_CARDS,
   CHAOS_HAND_SIZE,
   CHAOS_SELECTION_SIZE,
   RARITIES,
@@ -36,6 +35,10 @@ export interface ChaosView {
   selection: string[];
   ready: boolean;
   opponentReady: boolean;
+  rerollsUsed: number;
+  rerollPoints: number;
+  draftBudget: number;
+  rerollCost: number | null;
   revealed: Record<PlayerColor, ChaosCard[]> | null;
   used: Record<PlayerColor, string[]>;
   effects: TimedEffectView[];
@@ -72,6 +75,8 @@ interface CardSeat {
   selection: string[];
   ready: boolean;
   used: string[];
+  rerollsUsed: number;
+  rerollPoints: number;
 }
 
 interface TimedEffect extends TimedEffectView {}
@@ -123,6 +128,20 @@ function squaresBetween(from: string, to: string): string[] {
   return Array.from({ length: Math.max(0, length - 1) }, (_, index) =>
     `${String.fromCharCode(97 + start.file + fileStep * (index + 1))}${start.rank + rankStep * (index + 1)}`,
   );
+}
+
+function minimumSelectionCost(cards: readonly ChaosCard[]): number {
+  let minimum = Number.POSITIVE_INFINITY;
+  for (let first = 0; first < cards.length; first++) {
+    for (let second = first + 1; second < cards.length; second++) {
+      const a = cards[first];
+      const b = cards[second];
+      if (a.rarity === b.rarity) continue;
+      if (a.incompatibleWith.includes(b.id) || b.incompatibleWith.includes(a.id)) continue;
+      minimum = Math.min(minimum, a.cost + b.cost);
+    }
+  }
+  return minimum;
 }
 
 export class GameService {
@@ -198,6 +217,29 @@ export class GameService {
     return { ok: true, value: this.view(record, color) };
   }
 
+  rerollCards(id: string, token: string): ServiceResult<GameView> {
+    const record = this.games.get(id);
+    if (!record) return { ok: false, error: "Partie introuvable." };
+    if (!isChaosMode(record.mode)) return { ok: false, error: "Cette partie n’utilise pas de cartes." };
+    const color = this.colorForToken(record, token);
+    if (!color) return { ok: false, error: "Vous ne participez pas à cette partie." };
+    const cards = record.cards[color];
+    if (!cards) return { ok: false, error: "Votre tirage n’est pas disponible." };
+    if (cards.ready) return { ok: false, error: "Votre sélection est déjà verrouillée." };
+
+    const cost = cards.rerollsUsed === 0 ? 0 : 1;
+    const remainingBudget = CHAOS_BUDGET - cards.rerollPoints;
+    if (remainingBudget - cost < minimumSelectionCost(cardsForMode(record.mode))) {
+      return { ok: false, error: "Il ne reste pas assez de points pour relancer et choisir deux cartes." };
+    }
+
+    cards.hand = this.drawHand(record.mode, cards.hand);
+    cards.selection = [];
+    cards.rerollsUsed++;
+    cards.rerollPoints += cost;
+    return { ok: true, value: this.view(record, color) };
+  }
+
   submitCards(id: string, token: string, selection: readonly string[]): ServiceResult<GameView> {
     const record = this.games.get(id);
     if (!record) return { ok: false, error: "Partie introuvable." };
@@ -216,7 +258,8 @@ export class GameService {
 
     const selectedCards = selection.map((cardId) => getCard(cardId)!);
     const cost = selectedCards.reduce((sum, card) => sum + card.cost, 0);
-    if (cost > CHAOS_BUDGET) return { ok: false, error: `Le budget de ${CHAOS_BUDGET} points est dépassé.` };
+    const draftBudget = CHAOS_BUDGET - cards.rerollPoints;
+    if (cost > draftBudget) return { ok: false, error: `Le budget de ${draftBudget} points est dépassé.` };
     if (selectedCards.some((card) =>
       selectedCards.some((other) => card.id !== other.id && card.incompatibleWith.includes(other.id)),
     )) {
@@ -334,12 +377,18 @@ export class GameService {
   }
 
   private newCardSeat(mode: ChaosMode): CardSeat {
+    return { hand: this.drawHand(mode), selection: [], ready: false, used: [], rerollsUsed: 0, rerollPoints: 0 };
+  }
+
+  private drawHand(mode: ChaosMode, previousHand: readonly string[] = []): string[] {
     const hand = RARITIES.map((rarity) => {
       const tier = cardsForMode(mode).filter((card) => card.rarity === rarity);
-      return tier[randomInt(tier.length)].id;
+      const fresh = tier.filter((card) => !previousHand.includes(card.id));
+      const choices = fresh.length > 0 ? fresh : tier;
+      return choices[randomInt(choices.length)].id;
     });
     if (hand.length !== CHAOS_HAND_SIZE) throw new Error(`The ${mode} card pool is incomplete.`);
-    return { hand, selection: [], ready: false, used: [] };
+    return hand;
   }
 
   private applyCardMove(
@@ -414,6 +463,96 @@ export class GameService {
           ...(promotion ? { promotion } : {}),
           notation: `P${from}-${to}`,
         })];
+        break;
+      }
+      case "pawn_diagonal_push": {
+        const start = squareCoordinates(from);
+        const end = squareCoordinates(to);
+        const direction = color === "white" ? 1 : -1;
+        if (piece.type !== "p" || Math.abs(end.file - start.file) !== 1 ||
+            end.rank - start.rank !== direction || !emptyTarget) {
+          throw new Error("The pawn must advance diagonally to an empty square.");
+        }
+        result = [record.engine.specialMove({
+          from,
+          to,
+          ...(promotion ? { promotion } : {}),
+          notation: `P~${from}-${to}`,
+        })];
+        break;
+      }
+      case "knight_step":
+      case "fragile_knight_step": {
+        const start = squareCoordinates(from);
+        const end = squareCoordinates(to);
+        const target = record.engine.pieceAt(to);
+        if (piece.type !== "n" || Math.max(Math.abs(end.file - start.file), Math.abs(end.rank - start.rank)) !== 1 ||
+            target?.color === engineColor(color) || target?.type === "k") {
+          throw new Error("The knight must move to an adjacent safe square.");
+        }
+        result = [record.engine.specialMove({
+          from,
+          to,
+          captures: target ? [to] : [],
+          notation: `N~${from}-${to}`,
+        })];
+        if (card.effect === "fragile_knight_step") effect = { color, cardId: card.id, square: to, kind: "frozen" };
+        break;
+      }
+      case "rook_phase": {
+        const start = squareCoordinates(from);
+        const end = squareCoordinates(to);
+        if (piece.type !== "r" || (start.file !== end.file && start.rank !== end.rank)) {
+          throw new Error("The rook must move along a file or rank.");
+        }
+        const target = record.engine.pieceAt(to);
+        const obstacles = squaresBetween(from, to).map((square) => record.engine.pieceAt(square)).filter((item) => item !== null);
+        if (obstacles.some((item) => item!.color !== engineColor(color)) ||
+            target?.color === engineColor(color) || target?.type === "k") {
+          throw new Error("The rook can only phase through allied pieces.");
+        }
+        result = [record.engine.specialMove({
+          from,
+          to,
+          captures: target ? [to] : [],
+          notation: `R~${from}-${to}`,
+        })];
+        break;
+      }
+      case "pawn_retreat": {
+        const start = squareCoordinates(from);
+        const end = squareCoordinates(to);
+        const direction = color === "white" ? 1 : -1;
+        if (piece.type !== "p" || start.file !== end.file || end.rank - start.rank !== -direction || !emptyTarget) {
+          throw new Error("The pawn can only retreat one empty square.");
+        }
+        result = [record.engine.specialMove({ from, to, notation: `P!${from}-${to}` })];
+        effect = { color, cardId: card.id, square: to, kind: "frozen" };
+        break;
+      }
+      case "queen_tunnel": {
+        const start = squareCoordinates(from);
+        const end = squareCoordinates(to);
+        const straight = start.file === end.file || start.rank === end.rank;
+        const diagonal = Math.abs(start.file - end.file) === Math.abs(start.rank - end.rank);
+        const path = squaresBetween(from, to);
+        const obstacles = path
+          .map((square) => ({ square, piece: record.engine.pieceAt(square) }))
+          .filter((entry) => entry.piece !== null);
+        const target = record.engine.pieceAt(to);
+        if (piece.type !== "q" || (!straight && !diagonal) ||
+            obstacles.length !== 1 || obstacles[0].piece!.color === engineColor(color) ||
+            obstacles[0].piece!.type === "k" || target?.color === engineColor(color) || target?.type === "k") {
+          throw new Error("The queen must cross exactly one enemy and cannot capture a king.");
+        }
+        const captures = [obstacles[0].square, ...(target ? [to] : [])];
+        result = [record.engine.specialMove({
+          from,
+          to,
+          captures,
+          notation: `Q~${from}x${to}`,
+        })];
+        effect = { color, cardId: card.id, square: to, kind: "frozen" };
         break;
       }
       case "explosive_pawn": {
@@ -584,6 +723,9 @@ export class GameService {
   private chaosView(record: GameRecord, viewer: PlayerColor): ChaosView {
     const own = record.cards[viewer];
     const opponent = record.cards[otherColor(viewer)];
+    const rerollCost = isChaosMode(record.mode) && own && !own.ready
+      ? this.nextRerollCost(record.mode, own)
+      : null;
     const revealed = own?.ready && opponent?.ready
       ? {
           white: record.cards.white!.selection.map((id) => getCard(id)!),
@@ -595,6 +737,10 @@ export class GameService {
       selection: own?.selection ?? [],
       ready: own?.ready ?? false,
       opponentReady: opponent?.ready ?? false,
+      rerollsUsed: own?.rerollsUsed ?? 0,
+      rerollPoints: own?.rerollPoints ?? 0,
+      draftBudget: CHAOS_BUDGET - (own?.rerollPoints ?? 0),
+      rerollCost,
       revealed,
       used: revealed
         ? { white: [...record.cards.white!.used], black: [...record.cards.black!.used] }
@@ -602,5 +748,12 @@ export class GameService {
       effects: [...record.effects],
       capturedPawnsAvailable: record.capturedPawns[viewer],
     };
+  }
+
+  private nextRerollCost(mode: ChaosMode, cards: CardSeat): number | null {
+    const cost = cards.rerollsUsed === 0 ? 0 : 1;
+    return CHAOS_BUDGET - cards.rerollPoints - cost >= minimumSelectionCost(cardsForMode(mode))
+      ? cost
+      : null;
   }
 }

@@ -7,7 +7,7 @@ import { CHAOS_BUDGET, CHAOS_SELECTION_SIZE, type ChaosCard } from "../shared/ca
 
 const socket = io(import.meta.env.VITE_SERVER_URL || undefined, { autoConnect: false });
 const symbols: Record<string, string> = {
-  wk: "♔", wq: "♕", wr: "♖", wb: "♗", wn: "♘", wp: "♙",
+  wk: "♚", wq: "♛", wr: "♜", wb: "♝", wn: "♞", wp: "♟",
   bk: "♚", bq: "♛", br: "♜", bb: "♝", bn: "♞", bp: "♟",
 };
 
@@ -211,6 +211,23 @@ export default function App() {
     });
   }
 
+  function rerollChaosCards() {
+    const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
+    if (!gameId || !token) return;
+    socket.emit("game:cards:reroll", { gameId, token }, (response: {
+      ok: boolean;
+      game?: GameView;
+      error?: string;
+    }) => {
+      if (!response.ok || !response.game) {
+        setNotice(response.error ?? "Relance refusée.");
+        return;
+      }
+      setGame(response.game);
+      setChaosSelection([]);
+    });
+  }
+
   function useCardAction(cardId: string, square: Square) {
     const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
     if (!gameId || !token) return;
@@ -233,8 +250,9 @@ export default function App() {
       if (current.includes(card.id)) return current.filter((id) => id !== card.id);
       if (current.length >= CHAOS_SELECTION_SIZE) return current;
       const currentCost = current.reduce((sum, id) => sum + (game?.chaos?.hand.find((item) => item.id === id)?.cost ?? 0), 0);
-      if (currentCost + card.cost > CHAOS_BUDGET) {
-        setNotice(`Le budget de ${CHAOS_BUDGET} points serait dépassé.`);
+      const budget = game?.chaos?.draftBudget ?? CHAOS_BUDGET;
+      if (currentCost + card.cost > budget) {
+        setNotice(`Le budget de ${budget} points serait dépassé.`);
         return current;
       }
       return [...current, card.id];
@@ -323,7 +341,7 @@ export default function App() {
         <div className="setup-opponent">{game.setup?.[seat === "white" ? "black" : "white"]?.ready ? "Votre adversaire a confirmé son camp." : "En attente de la composition de votre adversaire."}</div>
       </section>}
       {game.chaos && (game.status === "draft" || game.status === "waiting") && <section className="setup-panel chaos-panel">
-        <div className="setup-copy"><span className="section-kicker">PHASE DE DRAFT · SÉLECTION PRIVÉE</span><h2>Choisissez vos cartes.</h2><p>Votre tirage est secret. Sélectionnez exactement deux cartes en respectant le budget de {CHAOS_BUDGET} points.</p></div>
+        <div className="setup-copy"><span className="section-kicker">PHASE DE DRAFT · SÉLECTION PRIVÉE</span><h2>Choisissez vos cartes.</h2><p>Votre tirage est secret. Sélectionnez exactement deux cartes dans votre budget restant de {game.chaos.draftBudget} points. La première relance est gratuite ; chaque relance suivante coûte 1 point pris sur ce budget.</p></div>
         <div className="chaos-card-grid">{game.chaos.hand.map((card) => {
           const chosen = chaosSelection.includes(card.id);
           return <button key={card.id} className={`chaos-card ${chosen ? "chosen" : ""}`} onClick={() => !game.chaos?.ready && toggleChaosCard(card)} disabled={game.chaos?.ready ?? true}>
@@ -332,7 +350,12 @@ export default function App() {
           </button>;
         })}</div>
         <div className="setup-actions">
-          {game.chaos.ready ? <span className="setup-ready">✓ Votre sélection est verrouillée</span> : <button className="primary-button setup-confirm" disabled={chaosSelection.length !== CHAOS_SELECTION_SIZE} onClick={submitChaosCards}>Valider {chaosSelection.length}/{CHAOS_SELECTION_SIZE} <span>✓</span></button>}
+          {game.chaos.ready ? <span className="setup-ready">✓ Votre sélection est verrouillée</span> : <>
+            <button className="secondary-button reroll-button" disabled={game.chaos.rerollCost === null} onClick={rerollChaosCards}>
+              {game.chaos.rerollCost === null ? "Budget insuffisant pour relancer" : game.chaos.rerollCost === 0 ? "Relancer · gratuit" : "Relancer · 1 point"}
+            </button>
+            <button className="primary-button setup-confirm" disabled={chaosSelection.length !== CHAOS_SELECTION_SIZE} onClick={submitChaosCards}>Valider {chaosSelection.length}/{CHAOS_SELECTION_SIZE} · {chaosSelection.reduce((sum, id) => sum + (game.chaos?.hand.find((card) => card.id === id)?.cost ?? 0), 0)}/{game.chaos.draftBudget} pts <span>✓</span></button>
+          </>}
         </div>
         <div className="setup-opponent">{game.chaos.opponentReady ? "Votre adversaire a verrouillé sa sélection." : "En attente de la sélection de votre adversaire."}</div>
       </section>}

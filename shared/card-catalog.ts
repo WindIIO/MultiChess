@@ -13,7 +13,13 @@ export type CardEffect =
   | "explosive_pawn"
   | "overloaded_rook"
   | "kamikaze_rook"
-  | "unstable_queen";
+  | "unstable_queen"
+  | "pawn_diagonal_push"
+  | "knight_step"
+  | "rook_phase"
+  | "pawn_retreat"
+  | "fragile_knight_step"
+  | "queen_tunnel";
 
 export interface ChaosCard {
   id: string;
@@ -244,6 +250,102 @@ export const CHAOS_CARDS: ChaosCard[] = [
     uses: 1,
     duration: "Diagonales interdites trois tours propriétaires",
     restrictions: ["La téléportation ne capture pas et ne peut pas laisser votre roi en échec."],
+    incompatibleWith: [],
+  },
+  {
+    id: "bonus-diagonal-pawn",
+    name: "Pion en diagonale",
+    mode: "chaos_bonus",
+    rarity: "common",
+    cost: 1,
+    effect: "pawn_diagonal_push",
+    description: "Un pion avance d'une case en diagonale vers une case vide.",
+    advantage: "Permet un déplacement diagonal sans capture.",
+    drawback: null,
+    activation: "À la place d'un déplacement normal de pion.",
+    uses: 1,
+    duration: "Une activation",
+    restrictions: ["Le pion avance vers l'avant ; la promotion reste obligatoire sur la dernière rangée."],
+    incompatibleWith: [],
+  },
+  {
+    id: "bonus-knight-step",
+    name: "Cavalier agile",
+    mode: "chaos_bonus",
+    rarity: "rare",
+    cost: 2,
+    effect: "knight_step",
+    description: "Un cavalier peut se déplacer d'une case dans n'importe quelle direction.",
+    advantage: "Le déplacement peut capturer une pièce sur la case d'arrivée.",
+    drawback: null,
+    activation: "À la place d'un déplacement normal de cavalier.",
+    uses: 1,
+    duration: "Une activation",
+    restrictions: ["La case d'arrivée doit être libre ou occupée par une pièce adverse ; le roi reste intouchable."],
+    incompatibleWith: [],
+  },
+  {
+    id: "bonus-rook-phase",
+    name: "Tour phasique",
+    mode: "chaos_bonus",
+    rarity: "legendary",
+    cost: 3,
+    effect: "rook_phase",
+    description: "Une tour traverse toutes les pièces alliées présentes sur sa trajectoire.",
+    advantage: "Peut franchir plusieurs alliés en un seul déplacement.",
+    drawback: null,
+    activation: "À la place d'un déplacement normal de tour.",
+    uses: 1,
+    duration: "Une activation",
+    restrictions: ["Aucun ennemi ne peut bloquer la trajectoire ; le roi est toujours intouchable."],
+    incompatibleWith: [],
+  },
+  {
+    id: "risk-pawn-retreat",
+    name: "Pion à reculons",
+    mode: "chaos_risk",
+    rarity: "common",
+    cost: 1,
+    effect: "pawn_retreat",
+    description: "Un pion recule d'une case, puis reste immobile pendant votre prochain tour.",
+    advantage: "Permet de dégager ou repositionner un pion.",
+    drawback: "Le pion est immobilisé pendant votre prochain tour.",
+    activation: "À la place d'un déplacement normal de pion.",
+    uses: 1,
+    duration: "Immobilisé un tour propriétaire",
+    restrictions: ["La case directement derrière le pion doit être libre."],
+    incompatibleWith: [],
+  },
+  {
+    id: "risk-fragile-knight-step",
+    name: "Cavalier déséquilibré",
+    mode: "chaos_risk",
+    rarity: "rare",
+    cost: 2,
+    effect: "fragile_knight_step",
+    description: "Un cavalier se déplace d'une case dans n'importe quelle direction, puis reste immobile un tour.",
+    advantage: "Peut capturer sur sa case d'arrivée.",
+    drawback: "Le cavalier est immobilisé pendant votre prochain tour.",
+    activation: "À la place d'un déplacement normal de cavalier.",
+    uses: 1,
+    duration: "Immobilisé un tour propriétaire",
+    restrictions: ["Le roi est intouchable ; la destination doit respecter la sécurité de votre roi."],
+    incompatibleWith: [],
+  },
+  {
+    id: "risk-queen-tunnel",
+    name: "Dame traversante",
+    mode: "chaos_risk",
+    rarity: "legendary",
+    cost: 3,
+    effect: "queen_tunnel",
+    description: "La dame traverse et capture un ennemi sur sa trajectoire, puis reste immobile un tour.",
+    advantage: "Peut capturer l'obstacle et une pièce ennemie sur la case d'arrivée.",
+    drawback: "La dame est immobilisée pendant votre prochain tour.",
+    activation: "À la place d'un déplacement normal de dame.",
+    uses: 1,
+    duration: "Immobilisée un tour propriétaire",
+    restrictions: ["Un seul ennemi peut bloquer la trajectoire ; le roi adverse est toujours intouchable."],
     incompatibleWith: [],
   },
 ];

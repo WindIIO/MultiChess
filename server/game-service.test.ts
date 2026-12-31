@@ -170,6 +170,99 @@ test("Chaos card drafts stay private until both players lock their selections", 
   assert.deepEqual(revealedWhiteView.chaos?.revealed?.black.map((card) => card.id), blackSelection);
 });
 
+test("Chaos rerolls give one free draw and charge one budget point for the next draw", () => {
+  const service = new GameService();
+  const white = service.create("white", "chaos_bonus");
+  const black = service.join(white.game.id, "black");
+  assert.equal(black.ok, true);
+  if (!black.ok) return;
+  const blackHand = black.value.game.chaos!.hand.map((card) => card.id);
+
+  const freeReroll = service.rerollCards(white.game.id, white.token);
+  assert.equal(freeReroll.ok, true);
+  if (!freeReroll.ok) return;
+  assert.equal(freeReroll.value.chaos?.rerollsUsed, 1);
+  assert.equal(freeReroll.value.chaos?.rerollPoints, 0);
+  assert.equal(freeReroll.value.chaos?.draftBudget, 4);
+  assert.equal(freeReroll.value.chaos?.rerollCost, 1);
+  assert.ok(freeReroll.value.chaos!.hand.every((card) => !white.game.chaos!.hand.some((initial) => initial.id === card.id)));
+  assert.deepEqual(
+    service.clientUpdates(white.game.id).find((update) => update.socketId === "black")!.game.chaos?.hand.map((card) => card.id),
+    blackHand,
+  );
+
+  const paidReroll = service.rerollCards(white.game.id, white.token);
+  assert.equal(paidReroll.ok, true);
+  if (!paidReroll.ok) return;
+  assert.equal(paidReroll.value.chaos?.rerollsUsed, 2);
+  assert.equal(paidReroll.value.chaos?.rerollPoints, 1);
+  assert.equal(paidReroll.value.chaos?.draftBudget, 3);
+  assert.equal(paidReroll.value.chaos?.rerollCost, null);
+  assert.equal(service.rerollCards(white.game.id, white.token).ok, false);
+
+  const selection = affordableSelection(paidReroll.value.chaos!.hand);
+  assert.equal(service.submitCards(white.game.id, white.token, selection).ok, true);
+  assert.equal(service.rerollCards(white.game.id, white.token).ok, false);
+});
+
+function chaosFixture(
+  mode: "chaos_bonus" | "chaos_risk",
+  effect: NonNullable<GameView["chaos"]>["hand"][number]["effect"],
+  fen: string,
+) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const service = new GameService(() => new ClassicChessEngine(fen));
+    const white = service.create("white", mode);
+    const black = service.join(white.game.id, "black");
+    if (!black.ok) continue;
+    const card = white.game.chaos!.hand.find((item) => item.effect === effect);
+    const companion = card && white.game.chaos!.hand.find((item) =>
+      item.id !== card.id && item.cost + card.cost <= 4,
+    );
+    if (!card || !companion) continue;
+    const whiteReady = service.submitCards(white.game.id, white.token, [card.id, companion.id]);
+    const blackReady = service.submitCards(white.game.id, black.value.token, affordableSelection(black.value.game.chaos!.hand));
+    if (whiteReady.ok && blackReady.ok) {
+      return { service, gameId: white.game.id, token: white.token, cardId: card.id };
+    }
+  }
+  assert.fail(`Unable to draw card with effect ${effect}`);
+}
+
+test("new Chaos cards apply their distinct moves and penalties", () => {
+  const cases = [
+    { mode: "chaos_bonus", effect: "pawn_diagonal_push", fen: "4k3/8/8/8/8/8/P7/4K3 w - - 0 1", from: "a2", to: "b3" },
+    { mode: "chaos_bonus", effect: "knight_step", fen: "4k2r/8/8/8/8/8/8/4K1N1 w - - 0 1", from: "g1", to: "g2" },
+    { mode: "chaos_bonus", effect: "rook_phase", fen: "4k3/8/8/8/8/P7/P7/R3K3 w - - 0 1", from: "a1", to: "a4" },
+    { mode: "chaos_risk", effect: "pawn_retreat", fen: "4k3/8/8/8/P7/8/8/4K3 w - - 0 1", from: "a4", to: "a3" },
+    { mode: "chaos_risk", effect: "fragile_knight_step", fen: "4k2r/8/8/8/8/8/8/4K1N1 w - - 0 1", from: "g1", to: "g2" },
+    { mode: "chaos_risk", effect: "queen_tunnel", fen: "4k3/3p4/8/8/3p4/8/8/3QK3 w - - 0 1", from: "d1", to: "d7" },
+  ] as const;
+
+  for (const cardCase of cases) {
+    const fixture = chaosFixture(cardCase.mode, cardCase.effect, cardCase.fen);
+    const moved = fixture.service.move(
+      fixture.gameId,
+      fixture.token,
+      cardCase.from,
+      cardCase.to,
+      undefined,
+      fixture.cardId,
+    );
+    assert.equal(moved.ok, true, moved.ok ? `${cardCase.effect} should succeed` : `${cardCase.effect}: ${moved.error}`);
+    if (!moved.ok) continue;
+    const chess = new Chess(moved.value.fen);
+    assert.equal(chess.get(cardCase.to)?.color, "w", `${cardCase.effect} should put its piece on the destination`);
+    if (cardCase.effect === "pawn_retreat" || cardCase.effect === "fragile_knight_step" || cardCase.effect === "queen_tunnel") {
+      assert.equal(moved.value.chaos?.effects.some((effect) => effect.cardId === fixture.cardId && effect.kind === "frozen"), true);
+    }
+    if (cardCase.effect === "queen_tunnel") {
+      assert.equal(chess.get("d4"), undefined);
+      assert.equal(chess.get("d7")?.type, "q");
+    }
+  }
+});
+
 test("Chaos double-knight move validates both destinations and preserves the card after rejection", () => {
   let fixture: {
     service: GameService;
