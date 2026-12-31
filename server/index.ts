@@ -1,5 +1,6 @@
 import express from "express";
 import { createServer } from "node:http";
+import path from "node:path";
 import { Server } from "socket.io";
 import { GameService } from "./game-service.js";
 
@@ -13,6 +14,12 @@ const games = new GameService();
 const port = Number(process.env.PORT ?? 3001);
 
 app.get("/health", (_request, response) => response.json({ status: "ok" }));
+
+if (process.env.NODE_ENV === "production") {
+  const webRoot = path.resolve("dist");
+  app.use(express.static(webRoot));
+  app.get(/.*/, (_request, response) => response.sendFile(path.join(webRoot, "index.html")));
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

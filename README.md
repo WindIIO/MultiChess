@@ -1,4 +1,4 @@
-# Échiquier
+# MultiChess
 
 Jeu d’échecs privé en temps réel, sans compte utilisateur. Le navigateur gère l’affichage et les interactions ; le serveur garde l’état autoritaire de chaque partie et valide chaque coup avec `chess.js` (fork BSD-2-Clause compatible Chess960).
 
@@ -18,9 +18,16 @@ npm test
 npm run build
 ```
 
-## Déploiement
+## Déploiement sur Render
 
-Déployez le frontend Vite et le serveur Node sur des services accessibles depuis Internet. L’application doit être servie via HTTPS et le serveur Socket.IO doit accepter les WebSocket. Configurez `PORT` sur le port fourni par l’hébergeur et `CLIENT_ORIGIN` avec l’origine exacte du frontend (par exemple `https://jeu.example.com`). Le proxy Vite `/socket.io` n’est utilisé qu’en développement ; en production, le client se connecte à la même origine que le frontend par défaut. Pour héberger frontend et serveur sur des origines distinctes, définissez `VITE_SERVER_URL` au moment du build du frontend et `CLIENT_ORIGIN` côté serveur.
+Le dépôt contient `render.yaml` pour déployer le frontend et le serveur Socket.IO ensemble sur le même service :
+
+1. Connectez-vous à Render et choisissez **New → Blueprint**.
+2. Reliez votre compte GitHub si demandé, puis sélectionnez `WindIIO/MultiChess`.
+3. Vérifiez le service `multichess` et choisissez **Apply**.
+4. Une fois le déploiement terminé, Render affiche l’URL publique du site. Les prochains commits sur `main` seront déployés automatiquement.
+
+Le service Node sert les fichiers Vite et gère les WebSocket à la même origine. Le plan gratuit peut mettre le service en veille après une période inactive ; le premier accès suivant peut prendre un moment. Les parties sont gardées en mémoire et disparaissent si le service redémarre.
 
 ## Architecture
 
