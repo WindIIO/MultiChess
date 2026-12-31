@@ -3,6 +3,7 @@ import { Chess, type Square } from "chess.js";
 import { io } from "socket.io-client";
 import type { GameMode, GameView, PlayerColor } from "../server/game-service";
 import { CLASSIC_BACK_RANK, isValidBackRank, randomBackRank, type BackRank } from "../shared/chess-setup";
+import { CHAOS_BUDGET, CHAOS_SELECTION_SIZE, type ChaosCard } from "../shared/card-catalog";
 
 const socket = io(import.meta.env.VITE_SERVER_URL || undefined, { autoConnect: false });
 const symbols: Record<string, string> = {
@@ -26,10 +27,13 @@ export default function App() {
   const [connected, setConnected] = useState(socket.connected);
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<Square | null>(null);
-  const [promotion, setPromotion] = useState<{ from: Square; to: Square } | null>(null);
+  const [promotion, setPromotion] = useState<{ from: Square; to: Square; cardId?: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [setupDraft, setSetupDraft] = useState<BackRank>([...CLASSIC_BACK_RANK]);
   const [setupSelected, setSetupSelected] = useState<number | null>(null);
+  const [chaosSelection, setChaosSelection] = useState<string[]>([]);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [cardFirstTo, setCardFirstTo] = useState<Square | null>(null);
   const chess = useMemo(() => new Chess(game?.fen), [game?.fen]);
 
   useEffect(() => {
@@ -50,6 +54,8 @@ export default function App() {
       setGame(next);
       setNotice("");
       setSelected(null);
+      setCardFirstTo(null);
+      if (next.chaos?.ready) setChaosSelection(next.chaos.selection);
     };
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
@@ -78,6 +84,7 @@ export default function App() {
       localStorage.setItem(tokenKey(gameId), response.token);
       setGame(response.game);
       setSeat(response.color ?? null);
+      setChaosSelection(response.game.chaos?.selection ?? []);
       if (response.color && response.game.setup) {
         setSetupDraft([...response.game.setup[response.color].backRank] as BackRank);
       }
@@ -109,6 +116,7 @@ export default function App() {
       navigate(`/game/${response.game.id}`);
       setGame(response.game);
       setSeat(response.color);
+      setChaosSelection(response.game.chaos?.selection ?? []);
       if (response.game.setup) setSetupDraft([...response.game.setup.white.backRank] as BackRank);
     });
   }
@@ -146,27 +154,91 @@ export default function App() {
   }
 
   function attemptMove(from: Square, to: Square) {
-    const piece = chess.get(from);
-    if (piece?.type === "p" && (to[1] === "8" || to[1] === "1")) {
-      setPromotion({ from, to });
+    const activeCard = game?.chaos?.hand.find((card) => card.id === selectedCardId);
+    if (activeCard?.effect === "resurrect_pawn") {
+      useCardAction(activeCard.id, to);
       return;
     }
-    sendMove(from, to);
+    if (activeCard && ["double_knight", "berserker_knight", "overloaded_rook"].includes(activeCard.effect)) {
+      if (!cardFirstTo) {
+        setCardFirstTo(to);
+        setNotice("Choisissez la destination du second déplacement.");
+        return;
+      }
+      sendMove(from, cardFirstTo, undefined, activeCard.id, to);
+      setCardFirstTo(null);
+      return;
+    }
+    const piece = chess.get(from);
+    if (piece?.type === "p" && (to[1] === "8" || to[1] === "1")) {
+      setPromotion({ from, to, ...(activeCard ? { cardId: activeCard.id } : {}) });
+      return;
+    }
+    sendMove(from, to, undefined, activeCard?.id);
   }
 
-  function sendMove(from: Square, to: Square, promote?: string) {
+  function sendMove(from: Square, to: Square, promote?: string, cardId?: string, secondTo?: Square) {
     const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
     if (!gameId || !token) return;
-    socket.emit("game:move", { gameId, token, from, to, promotion: promote }, (response: {
+    socket.emit("game:move", { gameId, token, from, to, promotion: promote, cardId, secondTo }, (response: {
       ok: boolean;
       game?: GameView;
       error?: string;
     }) => {
-      if (response.ok && response.game) setGame(response.game);
+      if (response.ok && response.game) {
+        setGame(response.game);
+        setSelectedCardId(null);
+      }
       else setNotice(response.error ?? "Déplacement refusé.");
     });
     setPromotion(null);
     setSelected(null);
+  }
+
+  function submitChaosCards() {
+    const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
+    if (!gameId || !token) return;
+    socket.emit("game:cards:submit", { gameId, token, selection: chaosSelection }, (response: {
+      ok: boolean;
+      game?: GameView;
+      error?: string;
+    }) => {
+      if (!response.ok || !response.game) {
+        setNotice(response.error ?? "Sélection refusée.");
+        return;
+      }
+      setGame(response.game);
+    });
+  }
+
+  function useCardAction(cardId: string, square: Square) {
+    const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
+    if (!gameId || !token) return;
+    socket.emit("game:card-action", { gameId, token, cardId, square }, (response: {
+      ok: boolean;
+      game?: GameView;
+      error?: string;
+    }) => {
+      if (!response.ok || !response.game) {
+        setNotice(response.error ?? "Action de carte refusée.");
+        return;
+      }
+      setGame(response.game);
+      setSelectedCardId(null);
+    });
+  }
+
+  function toggleChaosCard(card: ChaosCard) {
+    setChaosSelection((current) => {
+      if (current.includes(card.id)) return current.filter((id) => id !== card.id);
+      if (current.length >= CHAOS_SELECTION_SIZE) return current;
+      const currentCost = current.reduce((sum, id) => sum + (game?.chaos?.hand.find((item) => item.id === id)?.cost ?? 0), 0);
+      if (currentCost + card.cost > CHAOS_BUDGET) {
+        setNotice(`Le budget de ${CHAOS_BUDGET} points serait dépassé.`);
+        return current;
+      }
+      return [...current, card.id];
+    });
   }
 
   async function copyInvite() {
@@ -180,7 +252,7 @@ export default function App() {
     const ranks = seat === "black" ? "12345678" : "87654321";
     return [...ranks].flatMap((rank) => [...files].map((file) => `${file}${rank}` as Square));
   }, [seat]);
-  const legalTargets = selected
+  const legalTargets = selected && !cardFirstTo
     ? chess.moves({ square: selected, verbose: true }).map((move) => move.to)
     : [];
   const movePairs = game?.history.reduce<string[][]>((pairs, move, index) => {
@@ -217,11 +289,13 @@ export default function App() {
           </div>
         </section>
         <section className="mode-section">
-          <div className="mode-heading"><span className="section-kicker">CHOISISSEZ VOTRE PARTIE</span><h2>Trois façons de jouer.</h2></div>
+          <div className="mode-heading"><span className="section-kicker">CHOISISSEZ VOTRE PARTIE</span><h2>Cinq façons de jouer.</h2></div>
           <div className="mode-grid">
             <button className="mode-card" onClick={() => createGame("classic")}><span className="mode-icon">♙</span><span className="mode-number">01 / CLASSIQUE</span><strong>Partie classique</strong><span>Les règles traditionnelles, pour une partie sans détour.</span><i>Créer une partie <b>↗</b></i></button>
             <button className="mode-card" onClick={() => createGame("random")}><span className="mode-icon">⟳</span><span className="mode-number">02 / CHESS960</span><strong>Placement aléatoire</strong><span>Nouvelle disposition à chaque partie. Roque Chess960 inclus.</span><i>Créer une partie <b>↗</b></i></button>
             <button className="mode-card" onClick={() => createGame("custom")}><span className="mode-icon">♜</span><span className="mode-number">03 / SUR MESURE</span><strong>Votre composition</strong><span>Chaque joueur compose son camp avant le premier coup.</span><i>Composer une partie <b>↗</b></i></button>
+            <button className="mode-card chaos-bonus-card" onClick={() => createGame("chaos_bonus")}><span className="mode-icon">✦</span><span className="mode-number">04 / CHAOS BONUS</span><strong>Capacités spéciales</strong><span>Choisissez vos pouvoirs secrets et surprenez votre adversaire.</span><i>Créer une partie <b>↗</b></i></button>
+            <button className="mode-card chaos-risk-card" onClick={() => createGame("chaos_risk")}><span className="mode-icon">⚡</span><span className="mode-number">05 / CHAOS RISQUE</span><strong>Pouvoirs à double tranchant</strong><span>Des avantages puissants, assortis de contraintes à maîtriser.</span><i>Créer une partie <b>↗</b></i></button>
           </div>
         </section>
         <section className="steps"><div className="step"><span>01</span><h3>Créez votre salon</h3><p>Une partie privée est prête en un clic.</p></div><div className="step"><span>02</span><h3>Invitez votre ami</h3><p>Copiez le lien et partagez-le où vous voulez.</p></div><div className="step"><span>03</span><h3>Jouez ensemble</h3><p>Les coups se synchronisent instantanément.</p></div></section>
@@ -248,6 +322,20 @@ export default function App() {
         </div>
         <div className="setup-opponent">{game.setup?.[seat === "white" ? "black" : "white"]?.ready ? "Votre adversaire a confirmé son camp." : "En attente de la composition de votre adversaire."}</div>
       </section>}
+      {game.chaos && (game.status === "draft" || game.status === "waiting") && <section className="setup-panel chaos-panel">
+        <div className="setup-copy"><span className="section-kicker">PHASE DE DRAFT · SÉLECTION PRIVÉE</span><h2>Choisissez vos cartes.</h2><p>Votre tirage est secret. Sélectionnez exactement deux cartes en respectant le budget de {CHAOS_BUDGET} points.</p></div>
+        <div className="chaos-card-grid">{game.chaos.hand.map((card) => {
+          const chosen = chaosSelection.includes(card.id);
+          return <button key={card.id} className={`chaos-card ${chosen ? "chosen" : ""}`} onClick={() => !game.chaos?.ready && toggleChaosCard(card)} disabled={game.chaos?.ready ?? true}>
+            <span className={`card-rarity ${card.rarity}`}>{card.rarity}</span><strong>{card.name}</strong><span>{card.description}</span><small>{card.cost} points · {card.uses} utilisation</small>
+            {card.drawback && <small className="card-drawback">Risque : {card.drawback}</small>}
+          </button>;
+        })}</div>
+        <div className="setup-actions">
+          {game.chaos.ready ? <span className="setup-ready">✓ Votre sélection est verrouillée</span> : <button className="primary-button setup-confirm" disabled={chaosSelection.length !== CHAOS_SELECTION_SIZE} onClick={submitChaosCards}>Valider {chaosSelection.length}/{CHAOS_SELECTION_SIZE} <span>✓</span></button>}
+        </div>
+        <div className="setup-opponent">{game.chaos.opponentReady ? "Votre adversaire a verrouillé sa sélection." : "En attente de la sélection de votre adversaire."}</div>
+      </section>}
       <div className="game-layout">
         <section className="board-column">
           <div className="opponent-row">
@@ -264,7 +352,11 @@ export default function App() {
                 const isTarget = legalTargets.includes(square);
                 const checked = game.check && game.check === seat && piece?.type === "k" && game.turn === seat;
                 return <button key={square} className={`square ${(Math.floor(index / 8) + index % 8) % 2 ? "square-light" : "square-dark"} ${isSelected ? "selected" : ""} ${checked ? "in-check" : ""}`} onClick={() => {
-                  if (isTarget && selected) { attemptMove(selected, square); return; }
+                  if (selectedCardId && game.chaos?.hand.find((card) => card.id === selectedCardId)?.effect === "resurrect_pawn" && canPlay) {
+                    useCardAction(selectedCardId, square);
+                    return;
+                  }
+                  if ((isTarget || cardFirstTo || selectedCardId) && selected && canPlay) { attemptMove(selected, square); return; }
                   if (piece && piece.color === (seat === "white" ? "w" : "b") && canPlay) setSelected(isSelected ? null : square);
                   else setSelected(null);
                 }} aria-label={`${square}${piece ? ` ${piece.color === "w" ? "blanche" : "noire"} ${piece.type}` : ""}`}>
@@ -282,11 +374,27 @@ export default function App() {
           </div>
         </section>
         <aside className="game-sidebar">
-          <div className="status-card"><span className="section-kicker">ÉTAT DE LA PARTIE</span><div className="status-title"><span className={`status-indicator ${game.status === "active" ? "playing" : ""}`} />{game.status === "setup" ? "Préparation des camps" : title}</div>{(game.status === "waiting" || game.status === "setup") && <p className="status-hint">Partagez le lien pour inviter votre adversaire.</p>}<span className="mode-badge">{game.mode === "classic" ? "♙ CLASSIQUE" : game.mode === "random" ? "⟳ CHESS960" : "♜ COMPOSITION PERSONNALISÉE"}</span></div>
+          <div className="status-card"><span className="section-kicker">ÉTAT DE LA PARTIE</span><div className="status-title"><span className={`status-indicator ${game.status === "active" ? "playing" : ""}`} />{game.status === "setup" ? "Préparation des camps" : game.status === "draft" ? "Préparation des cartes" : title}</div>{(game.status === "waiting" || game.status === "setup" || game.status === "draft") && <p className="status-hint">Partagez le lien pour inviter votre adversaire.</p>}<span className="mode-badge">{game.mode === "classic" ? "♙ CLASSIQUE" : game.mode === "random" ? "⟳ CHESS960" : game.mode === "custom" ? "♜ COMPOSITION PERSONNALISÉE" : game.mode === "chaos_bonus" ? "✦ CHAOS BONUS" : "⚡ CHAOS RISQUE"}</span></div>
           <button className="invite-button" onClick={copyInvite}><span>↗</span>{copied ? "Lien copié !" : "Copier le lien d’invitation"}</button>
-          {promotion && <div className="promotion-card"><span className="section-kicker">PROMOTION DU PION</span><div className="promotion-options">{["q", "r", "b", "n"].map((kind) => <button key={kind} onClick={() => sendMove(promotion.from, promotion.to, kind)}>{symbols[`${seat === "white" ? "w" : "b"}${kind}`]}</button>)}</div></div>}
+          {promotion && <div className="promotion-card"><span className="section-kicker">PROMOTION DU PION</span><div className="promotion-options">{["q", "r", "b", "n"].map((kind) => <button key={kind} onClick={() => sendMove(promotion.from, promotion.to, kind, promotion.cardId)}>{symbols[`${seat === "white" ? "w" : "b"}${kind}`]}</button>)}</div></div>}
+          {game.chaos && game.chaos.revealed && <div className="moves-card chaos-status">
+            <div className="moves-heading"><span className="section-kicker">CARTES RÉVÉLÉES</span><span>Budget 4</span></div>
+            {([seat ?? "white", seat === "white" ? "black" : "white"] as PlayerColor[]).map((color) => <div className="revealed-cards" key={color}><strong>{color === seat ? "Vos cartes" : "Adversaire"}</strong>{game.chaos?.revealed?.[color].map((card) => <span key={card.id}>{card.name}{game.chaos?.used[color].includes(card.id) ? " · utilisée" : ""}</span>)}</div>)}
+          </div>}
+          {game.chaos && game.status === "active" && seat && <div className="moves-card chaos-status">
+            <div className="moves-heading"><span className="section-kicker">VOS CAPACITÉS</span><span>{game.chaos.capturedPawnsAvailable} pion(s) capturé(s)</span></div>
+            <div className="ability-list">{game.chaos.revealed?.[seat].map((card) => {
+              const used = game.chaos?.used[seat]?.includes(card.id) ?? false;
+              return <button key={card.id} className={`ability-button ${selectedCardId === card.id ? "active" : ""}`} disabled={used || !canPlay} onClick={() => {
+                setSelectedCardId(selectedCardId === card.id ? null : card.id);
+                setCardFirstTo(null);
+                setNotice(card.effect === "resurrect_pawn" ? "Choisissez une case libre pour rappeler un pion." : `Capacité sélectionnée : ${card.name}. Cliquez vos pièces puis une destination.`);
+              }}><strong>{card.name}</strong><span>{used ? "Utilisée" : card.activation}</span></button>;
+            })}</div>
+            {game.chaos.effects.filter((effect) => effect.color === seat).map((effect) => <div className="active-effect" key={`${effect.cardId}-${effect.square}`}>{effect.cardId} · {effect.square} · {effect.remainingTurns} tour(s) restant(s)</div>)}
+          </div>}
           <div className="moves-card"><div className="moves-heading"><span className="section-kicker">HISTORIQUE</span><span>{game.history.length} coups</span></div>{movePairs.length ? <div className="move-list">{movePairs.map((pair, i) => <div className="move-line" key={i}><span>{String(i + 1).padStart(2, "0")}</span><strong>{pair[0]}</strong><strong>{pair[1] ?? "·"}</strong></div>)}</div> : <div className="empty-moves"><span>♟</span><p>Les coups apparaîtront ici.</p></div>}</div>
-          <div className="game-footnote"><span>♙</span> {game.mode === "classic" ? "Les règles classiques, rien de plus." : "Déplacements classiques · Roque Chess960."}</div>
+          <div className="game-footnote"><span>♙</span> {game.mode.startsWith("chaos_") ? "Échecs classiques avec cartes validées côté serveur." : game.mode === "classic" ? "Les règles classiques, rien de plus." : "Déplacements classiques · Roque Chess960."}</div>
         </aside>
       </div></>}
     </main>

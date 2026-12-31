@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GameService } from "./game-service.js";
+import { GameService, type GameView } from "./game-service.js";
+import { ClassicChessEngine } from "./classic-chess-engine.js";
 import { CLASSIC_BACK_RANK, isValidBackRank, randomBackRank } from "../shared/chess-setup.js";
 import { Chess } from "chess.js";
 
@@ -82,6 +83,23 @@ test("en passant is accepted by the authoritative game state", () => {
   assert.equal(state.history.at(-1), "exd6");
 });
 
+test("engine reports the en-passant capture square and special moves revoke castling rights", () => {
+  const engine = new ClassicChessEngine();
+  for (const [from, to] of [["e2", "e4"], ["a7", "a6"], ["e4", "e5"], ["d7", "d5"]]) {
+    engine.move({ from, to });
+  }
+  const enPassant = engine.move({ from: "e5", to: "d6" });
+  assert.deepEqual(enPassant.captures, [{ piece: { type: "p", color: "b" }, square: "d5" }]);
+
+  const movedRook = new ClassicChessEngine("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+  movedRook.specialMove({ from: "h1", to: "h2", notation: "R~h1-h2" });
+  assert.equal(movedRook.fen().split(" ")[2], "Qkq");
+
+  const capturedRook = new ClassicChessEngine("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+  capturedRook.specialMove({ from: "a1", to: "a8", captures: ["a8"], notation: "R!a1xa8" });
+  assert.equal(capturedRook.fen().split(" ")[2], "Kk");
+});
+
 test("random setups produce legal Chess960 positions with both bishops and king between rooks", () => {
   for (let i = 0; i < 50; i++) {
     const rank = randomBackRank();
@@ -117,4 +135,85 @@ test("Chess960 castling works when the king starts away from e1", () => {
   assert.ok(castle);
   chess.move({ from: "b1", to: "g1" });
   assert.equal(chess.fen().split(" ")[0], "4k3/8/8/8/8/8/8/5RK1");
+});
+
+function affordableSelection(hand: NonNullable<GameView["chaos"]>["hand"]) {
+  const common = hand.find((card) => card.rarity === "common");
+  const rare = hand.find((card) => card.rarity === "rare");
+  assert.ok(common && rare);
+  return [common.id, rare.id];
+}
+
+test("Chaos card drafts stay private until both players lock their selections", () => {
+  const service = new GameService();
+  const white = service.create("white", "chaos_bonus");
+  const black = service.join(white.game.id, "black");
+  assert.equal(black.ok, true);
+  if (!black.ok) return;
+
+  const whiteSelection = affordableSelection(white.game.chaos!.hand);
+  const blackSelection = affordableSelection(black.value.game.chaos!.hand);
+  assert.equal(service.submitCards(white.game.id, white.token, [whiteSelection[0]]).ok, false);
+  assert.equal(service.submitCards(white.game.id, white.token, whiteSelection).ok, true);
+
+  const updates = service.clientUpdates(white.game.id);
+  const whiteView = updates.find((update) => update.socketId === "white")!.game;
+  const blackView = updates.find((update) => update.socketId === "black")!.game;
+  assert.deepEqual(whiteView.chaos?.selection, whiteSelection);
+  assert.deepEqual(blackView.chaos?.selection, []);
+  assert.equal(whiteView.chaos?.revealed, null);
+  assert.equal(blackView.chaos?.revealed, null);
+
+  assert.equal(service.submitCards(white.game.id, black.value.token, blackSelection).ok, true);
+  const revealedWhiteView = service.clientUpdates(white.game.id).find((update) => update.socketId === "white")!.game;
+  assert.deepEqual(revealedWhiteView.chaos?.revealed?.white.map((card) => card.id), whiteSelection);
+  assert.deepEqual(revealedWhiteView.chaos?.revealed?.black.map((card) => card.id), blackSelection);
+});
+
+test("Chaos double-knight move validates both destinations and preserves the card after rejection", () => {
+  let fixture: {
+    service: GameService;
+    gameId: string;
+    whiteToken: string;
+    blackToken: string;
+    cardId: string;
+    whiteHand: NonNullable<GameView["chaos"]>["hand"];
+    blackHand: NonNullable<GameView["chaos"]>["hand"];
+  } | null = null;
+
+  for (let attempt = 0; attempt < 100 && !fixture; attempt++) {
+    const service = new GameService();
+    const white = service.create("white", "chaos_bonus");
+    const black = service.join(white.game.id, "black");
+    if (!black.ok) continue;
+    const card = white.game.chaos!.hand.find((item) => item.effect === "double_knight");
+    if (card) {
+      fixture = {
+        service,
+        gameId: white.game.id,
+        whiteToken: white.token,
+        blackToken: black.value.token,
+        cardId: card.id,
+        whiteHand: white.game.chaos!.hand,
+        blackHand: black.value.game.chaos!.hand,
+      };
+    }
+  }
+
+  assert.ok(fixture, "expected to draw a double-knight card");
+  const whiteSelection = [
+    fixture.whiteHand.find((card) => card.effect === "double_knight")!.id,
+    fixture.whiteHand.find((card) => card.rarity === "common")!.id,
+  ];
+  const blackSelection = affordableSelection(fixture.blackHand);
+  assert.equal(fixture.service.submitCards(fixture.gameId, fixture.whiteToken, whiteSelection).ok, true);
+  assert.equal(fixture.service.submitCards(fixture.gameId, fixture.blackToken, blackSelection).ok, true);
+
+  assert.equal(fixture.service.move(fixture.gameId, fixture.whiteToken, "g1", "f3", undefined, fixture.cardId, "f5").ok, false);
+  const moved = fixture.service.move(fixture.gameId, fixture.whiteToken, "g1", "f3", undefined, fixture.cardId, "g5");
+  assert.equal(moved.ok, true);
+  if (moved.ok) {
+    assert.equal(new Chess(moved.value.fen).get("g5")?.type, "n");
+    assert.equal(moved.value.history.at(-1), "Nf3 · Ng5");
+  }
 });

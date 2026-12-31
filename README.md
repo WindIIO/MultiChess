@@ -44,5 +44,7 @@ Chaque salon accepte deux jetons de siège aléatoires ; seul leur détenteur pe
 - **Classique** : mise en place et règles orthodoxes.
 - **Placement aléatoire (Chess960)** : nouvelle position valide à chaque salon ; les pions restent en place, les fous commencent sur des couleurs opposées, le roi est entre les tours et le roque Chess960 est pris en charge.
 - **Composition personnalisée** : chaque joueur réordonne ses pièces majeures (matériel classique complet) avant la partie. Les pions restent sur leur rangée ; la position est validée côté serveur et respecte les contraintes Chess960. La partie démarre lorsque les deux joueurs confirment.
+- **Chaos Bonus** : chaque joueur reçoit secrètement une carte par rareté, puis en verrouille deux dans la limite du budget. Les capacités et leurs effets sont contrôlés par le serveur ; les sélections ne sont révélées qu’après validation des deux joueurs.
+- **Chaos Risque** : même draft privé, avec des capacités accompagnées de contreparties. Les deux modes Chaos gardent les déplacements et la sécurité du roi validés côté serveur.
 
-Le moteur est isolé derrière `server/game-engine.ts`, ce qui permet d’ajouter d’autres règles sans mêler leur validation au transport multijoueur.
+Le catalogue des cartes est défini dans `shared/card-catalog.ts`. Le moteur reste isolé derrière `server/game-engine.ts`, ce qui permet d’ajouter d’autres règles sans mêler leur validation au transport multijoueur.

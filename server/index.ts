@@ -29,10 +29,17 @@ function acknowledge(reply: unknown, response: unknown) {
   if (typeof reply === "function") reply(response);
 }
 
+function broadcastGame(gameId: string) {
+  for (const update of games.clientUpdates(gameId)) {
+    io.to(update.socketId).emit("game:update", update.game);
+  }
+}
+
 io.on("connection", (socket) => {
   socket.on("game:create", (payload: unknown, reply: unknown) => {
     const mode = isRecord(payload) ? payload.mode : "classic";
-    if (mode !== "classic" && mode !== "random" && mode !== "custom") {
+    if (mode !== "classic" && mode !== "random" && mode !== "custom" &&
+        mode !== "chaos_bonus" && mode !== "chaos_risk") {
       acknowledge(reply, { ok: false, error: "Mode de jeu invalide." });
       return;
     }
@@ -64,7 +71,7 @@ io.on("connection", (socket) => {
       }
       socket.join(gameId);
       acknowledge(reply, { ok: true, ...joined.value });
-      io.to(gameId).emit("game:update", joined.value.game);
+      broadcastGame(gameId);
     },
   );
 
@@ -79,7 +86,30 @@ io.on("connection", (socket) => {
     }
     const configured = games.submitSetup(payload.gameId, payload.token, payload.backRank);
     acknowledge(reply, configured.ok ? { ok: true, game: configured.value } : configured);
-    if (configured.ok) io.to(payload.gameId).emit("game:update", configured.value);
+    if (configured.ok) broadcastGame(payload.gameId);
+  });
+
+  socket.on("game:cards:submit", (payload: unknown, reply: unknown) => {
+    if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string" ||
+        !Array.isArray(payload.selection) || !payload.selection.every((cardId) => typeof cardId === "string")) {
+      acknowledge(reply, { ok: false, error: "Sélection de cartes invalide." });
+      return;
+    }
+    const submitted = games.submitCards(payload.gameId, payload.token, payload.selection);
+    acknowledge(reply, submitted.ok ? { ok: true, game: submitted.value } : submitted);
+    if (submitted.ok) broadcastGame(payload.gameId);
+  });
+
+  socket.on("game:card-action", (payload: unknown, reply: unknown) => {
+    if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string" ||
+        typeof payload.cardId !== "string" || typeof payload.square !== "string" ||
+        !/^[a-h][1-8]$/.test(payload.square)) {
+      acknowledge(reply, { ok: false, error: "Action de carte invalide." });
+      return;
+    }
+    const used = games.useCardAction(payload.gameId, payload.token, payload.cardId, payload.square);
+    acknowledge(reply, used.ok ? { ok: true, game: used.value } : used);
+    if (used.ok) broadcastGame(payload.gameId);
   });
 
   socket.on(
@@ -92,30 +122,32 @@ io.on("connection", (socket) => {
         acknowledge(reply, { ok: false, error: "Demande de déplacement invalide." });
         return;
       }
-      const { gameId, token, from, to, promotion } = payload;
+      const { gameId, token, from, to, promotion, cardId, secondTo } = payload;
       if (
         typeof gameId !== "string" ||
         typeof token !== "string" ||
         token.length > 128 ||
         typeof from !== "string" ||
         typeof to !== "string" ||
+        (promotion !== undefined && typeof promotion !== "string") ||
+        (cardId !== undefined && typeof cardId !== "string") ||
+        (secondTo !== undefined && typeof secondTo !== "string") ||
         !/^[a-h][1-8]$/.test(from) ||
         !/^[a-h][1-8]$/.test(to) ||
+        (secondTo !== undefined && !/^[a-h][1-8]$/.test(secondTo)) ||
         (promotion !== undefined && (typeof promotion !== "string" || !["q", "r", "b", "n"].includes(promotion)))
       ) {
         acknowledge(reply, { ok: false, error: "Demande de déplacement invalide." });
         return;
       }
-      const moved = games.move(gameId, token, from, to, promotion);
+      const moved = games.move(gameId, token, from, to, promotion, cardId, secondTo);
       acknowledge(reply, moved.ok ? { ok: true, game: moved.value } : moved);
-      if (moved.ok) io.to(gameId).emit("game:update", moved.value);
+      if (moved.ok) broadcastGame(gameId);
     },
   );
 
   socket.on("disconnect", () => {
-    for (const changed of games.disconnect(socket.id)) {
-      io.to(changed.id).emit("game:update", changed.game);
-    }
+    for (const gameId of games.disconnect(socket.id)) broadcastGame(gameId);
   });
 });
 
