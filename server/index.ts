@@ -100,6 +100,18 @@ io.on("connection", (socket) => {
     if (submitted.ok) broadcastGame(payload.gameId);
   });
 
+  socket.on("game:cards:draft", (payload: unknown, reply: unknown) => {
+    if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string" ||
+        !Array.isArray(payload.selection) || payload.selection.length > 1 ||
+        !payload.selection.every((cardId) => typeof cardId === "string")) {
+      acknowledge(reply, { ok: false, error: "Choix provisoire invalide." });
+      return;
+    }
+    const saved = games.saveCardDraft(payload.gameId, payload.token, payload.selection);
+    acknowledge(reply, saved.ok ? { ok: true, game: saved.value } : saved);
+    if (saved.ok) broadcastGame(payload.gameId);
+  });
+
   socket.on("game:cards:reroll", (payload: unknown, reply: unknown) => {
     if (!isRecord(payload) || typeof payload.gameId !== "string" || typeof payload.token !== "string") {
       acknowledge(reply, { ok: false, error: "Demande de relance invalide." });

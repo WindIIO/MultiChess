@@ -211,6 +211,24 @@ export default function App() {
     });
   }
 
+  function saveChaosCardDraft() {
+    const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
+    if (!gameId || !token) return;
+    socket.emit("game:cards:draft", { gameId, token, selection: chaosSelection }, (response: {
+      ok: boolean;
+      game?: GameView;
+      error?: string;
+    }) => {
+      if (!response.ok || !response.game) {
+        setNotice(response.error ?? "Choix provisoire refusé.");
+        return;
+      }
+      setGame(response.game);
+      setChaosSelection(response.game.chaos?.selection ?? []);
+      setNotice("");
+    });
+  }
+
   function rerollChaosCards() {
     const token = gameId ? localStorage.getItem(tokenKey(gameId)) : null;
     if (!gameId || !token) return;
@@ -341,7 +359,7 @@ export default function App() {
         <div className="setup-opponent">{game.setup?.[seat === "white" ? "black" : "white"]?.ready ? "Votre adversaire a confirmé son camp." : "En attente de la composition de votre adversaire."}</div>
       </section>}
       {game.chaos && (game.status === "draft" || game.status === "waiting") && <section className="setup-panel chaos-panel">
-        <div className="setup-copy"><span className="section-kicker">PHASE DE DRAFT · SÉLECTION PRIVÉE</span><h2>Choisissez vos cartes.</h2><p>Votre tirage est secret. Sélectionnez exactement deux cartes dans votre budget restant de {game.chaos.draftBudget} points. La première relance est gratuite ; chaque relance suivante coûte 1 point pris sur ce budget.</p></div>
+        <div className="setup-copy"><span className="section-kicker">PHASE DE DRAFT · SÉLECTION PRIVÉE</span><h2>Choisissez vos cartes.</h2><p>Votre tirage est secret. Enregistrez une carte provisoire pour la retrouver après actualisation, puis verrouillez vos deux cartes dans le budget restant de {game.chaos.draftBudget} points. La première relance est gratuite ; chaque relance suivante coûte 1 point pris sur ce budget.</p></div>
         <div className="chaos-card-grid">{game.chaos.hand.map((card) => {
           const chosen = chaosSelection.includes(card.id);
           return <button key={card.id} className={`chaos-card ${chosen ? "chosen" : ""}`} onClick={() => !game.chaos?.ready && toggleChaosCard(card)} disabled={game.chaos?.ready ?? true}>
@@ -354,7 +372,20 @@ export default function App() {
             <button className="secondary-button reroll-button" disabled={game.chaos.rerollCost === null} onClick={rerollChaosCards}>
               {game.chaos.rerollCost === null ? "Budget insuffisant pour relancer" : game.chaos.rerollCost === 0 ? "Relancer · gratuit" : "Relancer · 1 point"}
             </button>
-            <button className="primary-button setup-confirm" disabled={chaosSelection.length !== CHAOS_SELECTION_SIZE} onClick={submitChaosCards}>Valider {chaosSelection.length}/{CHAOS_SELECTION_SIZE} · {chaosSelection.reduce((sum, id) => sum + (game.chaos?.hand.find((card) => card.id === id)?.cost ?? 0), 0)}/{game.chaos.draftBudget} pts <span>✓</span></button>
+            <button
+              className="primary-button setup-confirm"
+              disabled={chaosSelection.length === 0 && game.chaos.selection.length === 0}
+              onClick={chaosSelection.length === CHAOS_SELECTION_SIZE ? submitChaosCards : saveChaosCardDraft}
+            >
+              {chaosSelection.length === CHAOS_SELECTION_SIZE
+                ? `Verrouiller 2/2 · ${chaosSelection.reduce((sum, id) => sum + (game.chaos?.hand.find((card) => card.id === id)?.cost ?? 0), 0)}/${game.chaos.draftBudget} pts`
+                : chaosSelection.length === 1
+                  ? "Enregistrer 1 carte"
+                  : game.chaos.selection.length > 0
+                    ? "Effacer le choix enregistré"
+                    : "Choisir une carte"}
+              <span>✓</span>
+            </button>
           </>}
         </div>
         <div className="setup-opponent">{game.chaos.opponentReady ? "Votre adversaire a verrouillé sa sélection." : "En attente de la sélection de votre adversaire."}</div>

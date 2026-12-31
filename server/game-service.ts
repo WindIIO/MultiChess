@@ -240,6 +240,22 @@ export class GameService {
     return { ok: true, value: this.view(record, color) };
   }
 
+  saveCardDraft(id: string, token: string, selection: readonly string[]): ServiceResult<GameView> {
+    const record = this.games.get(id);
+    if (!record) return { ok: false, error: "Partie introuvable." };
+    if (!isChaosMode(record.mode)) return { ok: false, error: "Cette partie n’utilise pas de cartes." };
+    const color = this.colorForToken(record, token);
+    if (!color) return { ok: false, error: "Vous ne participez pas à cette partie." };
+    const cards = record.cards[color];
+    if (!cards) return { ok: false, error: "Votre tirage n’est pas disponible." };
+    if (cards.ready) return { ok: false, error: "Votre sélection est déjà verrouillée." };
+    const error = this.cardSelectionError(cards, selection, null);
+    if (error) return { ok: false, error };
+
+    cards.selection = [...selection];
+    return { ok: true, value: this.view(record, color) };
+  }
+
   submitCards(id: string, token: string, selection: readonly string[]): ServiceResult<GameView> {
     const record = this.games.get(id);
     if (!record) return { ok: false, error: "Partie introuvable." };
@@ -249,26 +265,35 @@ export class GameService {
     const cards = record.cards[color];
     if (!cards) return { ok: false, error: "Votre tirage n’est pas disponible." };
     if (cards.ready) return { ok: false, error: "Votre sélection est déjà verrouillée." };
-    if (selection.length !== CHAOS_SELECTION_SIZE || new Set(selection).size !== selection.length) {
-      return { ok: false, error: "Sélectionnez exactement deux cartes différentes." };
-    }
-    if (selection.some((cardId) => !cards.hand.includes(cardId))) {
-      return { ok: false, error: "Vous ne pouvez choisir que les cartes de votre tirage." };
-    }
-
-    const selectedCards = selection.map((cardId) => getCard(cardId)!);
-    const cost = selectedCards.reduce((sum, card) => sum + card.cost, 0);
-    const draftBudget = CHAOS_BUDGET - cards.rerollPoints;
-    if (cost > draftBudget) return { ok: false, error: `Le budget de ${draftBudget} points est dépassé.` };
-    if (selectedCards.some((card) =>
-      selectedCards.some((other) => card.id !== other.id && card.incompatibleWith.includes(other.id)),
-    )) {
-      return { ok: false, error: "Ces cartes sont incompatibles." };
-    }
+    const error = this.cardSelectionError(cards, selection, CHAOS_SELECTION_SIZE);
+    if (error) return { ok: false, error };
 
     cards.selection = [...selection];
     cards.ready = true;
     return { ok: true, value: this.view(record, color) };
+  }
+
+  private cardSelectionError(cards: CardSeat, selection: readonly string[], requiredLength: number | null): string | null {
+    if (requiredLength === null ? selection.length > 1 : selection.length !== requiredLength) {
+      return requiredLength === null
+        ? "Enregistrez au maximum une carte avant de verrouiller votre sélection."
+        : "Sélectionnez exactement deux cartes différentes.";
+    }
+    if (new Set(selection).size !== selection.length) return "Les cartes sélectionnées doivent être différentes.";
+    if (selection.some((cardId) => !cards.hand.includes(cardId))) {
+      return "Vous ne pouvez choisir que les cartes de votre tirage.";
+    }
+
+    const selectedCards = selection.map((cardId) => getCard(cardId)!);
+    const budget = CHAOS_BUDGET - cards.rerollPoints;
+    const cost = selectedCards.reduce((sum, card) => sum + card.cost, 0);
+    if (cost > budget) return `Le budget de ${budget} points est dépassé.`;
+    if (selectedCards.some((card) =>
+      selectedCards.some((other) => card.id !== other.id && card.incompatibleWith.includes(other.id)),
+    )) {
+      return "Ces cartes sont incompatibles.";
+    }
+    return null;
   }
 
   move(

@@ -170,6 +170,39 @@ test("Chaos card drafts stay private until both players lock their selections", 
   assert.deepEqual(revealedWhiteView.chaos?.revealed?.black.map((card) => card.id), blackSelection);
 });
 
+test("one provisional Chaos card survives reconnection and can be completed later", () => {
+  const service = new GameService();
+  const white = service.create("white", "chaos_bonus");
+  const black = service.join(white.game.id, "black");
+  assert.equal(black.ok, true);
+  if (!black.ok) return;
+
+  const hand = white.game.chaos!.hand;
+  const firstCard = hand.find((card) => card.rarity === "common")!;
+  const secondCard = hand.find((card) => card.rarity === "rare")!;
+  assert.equal(service.saveCardDraft(white.game.id, white.token, [firstCard.id]).ok, true);
+  assert.equal(service.saveCardDraft(white.game.id, white.token, [firstCard.id, secondCard.id]).ok, false);
+
+  const whiteUpdate = service.clientUpdates(white.game.id).find((update) => update.socketId === "white")!.game;
+  const blackUpdate = service.clientUpdates(white.game.id).find((update) => update.socketId === "black")!.game;
+  assert.deepEqual(whiteUpdate.chaos?.selection, [firstCard.id]);
+  assert.deepEqual(blackUpdate.chaos?.selection, []);
+  assert.equal(whiteUpdate.chaos?.ready, false);
+
+  const resumed = service.join(white.game.id, "white-after-refresh", white.token);
+  assert.equal(resumed.ok, true);
+  if (!resumed.ok) return;
+  assert.deepEqual(resumed.value.game.chaos?.selection, [firstCard.id]);
+  assert.equal(resumed.value.game.chaos?.ready, false);
+
+  const locked = service.submitCards(white.game.id, white.token, [firstCard.id, secondCard.id]);
+  assert.equal(locked.ok, true);
+  if (locked.ok) {
+    assert.deepEqual(locked.value.chaos?.selection, [firstCard.id, secondCard.id]);
+    assert.equal(locked.value.chaos?.ready, true);
+  }
+});
+
 test("Chaos rerolls give one free draw and charge one budget point for the next draw", () => {
   const service = new GameService();
   const white = service.create("white", "chaos_bonus");
